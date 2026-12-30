@@ -145,15 +145,27 @@ test('handles completely empty source folder gracefully', async () => {
   }
 });
 
-test('skips broken and cyclic symbolic links with warning instead of crashing', async (t) => {
+test('packs valid symbolic links while skipping broken and cyclic links with warnings', async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'vite-plugin-zip-symlink-'));
   const dist = path.join(base, 'dist');
+  const sharedDir = path.join(base, 'shared');
   fs.mkdirSync(dist, { recursive: true });
+  fs.mkdirSync(sharedDir, { recursive: true });
   fs.writeFileSync(path.join(dist, 'index.html'), '<h1>ok</h1>');
+  fs.writeFileSync(path.join(sharedDir, 'config.json'), '{"ok":true}');
+  fs.writeFileSync(path.join(sharedDir, 'nested.txt'), 'from-shared-dir');
 
   try {
     try {
-      fs.symlinkSync(path.join(dist, 'non-existent-target'), path.join(dist, 'broken-link'));
+      fs.symlinkSync(
+        path.join(sharedDir, 'config.json'),
+        path.join(dist, 'linked-config.json'),
+      );
+      fs.symlinkSync(sharedDir, path.join(dist, 'linked-dir'), 'dir');
+      fs.symlinkSync(
+        path.join(dist, 'non-existent-target'),
+        path.join(dist, 'broken-link'),
+      );
       fs.symlinkSync(dist, path.join(dist, 'loop-link'), 'dir');
     } catch (err) {
       if (process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'EACCES')) {
@@ -171,6 +183,14 @@ test('skips broken and cyclic symbolic links with warning instead of crashing', 
     const zip = await JSZip.loadAsync(fs.readFileSync(path.join(base, 'dist.zip')));
     const keys = Object.keys(zip.files);
     assert.ok(keys.includes('dist/index.html'));
+    assert.equal(
+      await zip.file('dist/linked-config.json').async('string'),
+      '{"ok":true}',
+    );
+    assert.equal(
+      await zip.file('dist/linked-dir/nested.txt').async('string'),
+      'from-shared-dir',
+    );
     assert.ok(!keys.some((k) => k.includes('broken-link') || k.includes('loop-link')));
     assert.equal(logs.warn.length, 2);
   } finally {

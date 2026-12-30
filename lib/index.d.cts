@@ -1,4 +1,4 @@
-import type { Plugin } from 'vite';
+import type { Plugin } from 'vite' with { 'resolution-mode': 'import' };
 export interface ViteZipConfig {
     /**
      * Whether the plugin is enabled.

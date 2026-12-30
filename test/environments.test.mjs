@@ -167,14 +167,81 @@ test('Vite build fails with rejected promise when zipping fails', async () => {
   }
 });
 
+test('Vite build failures across build, renderChunk, and generateBundle skip zipping and keep dist', async () => {
+  for (const scenario of [
+    {
+      name: 'unresolved-import',
+      mainCode: 'import "./does-not-exist.js";',
+      extraPlugin: null,
+    },
+    {
+      name: 'renderChunk-error',
+      mainCode: 'export const x = 1; console.log(x);',
+      extraPlugin: {
+        name: 'boom-render',
+        renderChunk() {
+          throw new Error('renderChunk boom');
+        },
+      },
+    },
+    {
+      name: 'generateBundle-error',
+      mainCode: 'export const x = 1; console.log(x);',
+      extraPlugin: {
+        name: 'boom-generate',
+        generateBundle() {
+          throw new Error('generateBundle boom');
+        },
+      },
+    },
+  ]) {
+    const root = createMiniViteApp();
+    try {
+      fs.writeFileSync(path.join(root, 'src', 'main.js'), scenario.mainCode);
+      const dist = path.join(root, 'dist');
+      fs.mkdirSync(dist, { recursive: true });
+      fs.writeFileSync(path.join(dist, 'keep.txt'), 'do-not-delete');
+
+      const plugins = [
+        ...(scenario.extraPlugin ? [scenario.extraPlugin] : []),
+        viteZipEsm({ deleteFolder: true }),
+      ];
+
+      await assert.rejects(() =>
+        viteBuild({
+          root,
+          logLevel: 'silent',
+          build: { emptyOutDir: false },
+          plugins,
+        }),
+      );
+
+      assert.equal(
+        fs.existsSync(path.join(root, 'dist.zip')),
+        false,
+        `${scenario.name}: should not emit dist.zip on failed build`,
+      );
+      assert.equal(
+        fs.existsSync(path.join(dist, 'keep.txt')),
+        true,
+        `${scenario.name}: should preserve existing dist on failed build`,
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
 test('TypeScript declarations compile cleanly in Bundler, Node16 ESM, and Node16 CJS consumers', () => {
   const dtsPath = path.join(repoRoot, 'lib/index.d.ts');
   const dctsPath = path.join(repoRoot, 'lib/index.d.cts');
   assert.ok(fs.existsSync(dtsPath), 'lib/index.d.ts must exist');
   assert.ok(fs.existsSync(dctsPath), 'lib/index.d.cts must exist');
   const dts = fs.readFileSync(dtsPath, 'utf8');
+  const dcts = fs.readFileSync(dctsPath, 'utf8');
   assert.match(dts, /export interface ViteZipConfig/);
   assert.match(dts, /export declare const viteZip/);
+  assert.match(dcts, /resolution-mode/);
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vite-plugin-zip-tsc-'));
   try {
@@ -248,7 +315,7 @@ test('TypeScript declarations compile cleanly in Bundler, Node16 ESM, and Node16
             moduleResolution: mode.moduleResolution,
             strict: true,
             noEmit: true,
-            skipLibCheck: true,
+            skipLibCheck: false,
           },
           files: [mode.file],
         }),

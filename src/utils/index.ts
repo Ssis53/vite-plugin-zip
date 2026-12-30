@@ -55,6 +55,31 @@ const normalizeForCompare = (targetPath: string): string => {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 };
 
+const resolveRealPath = async (targetPath: string): Promise<string> => {
+  let current = path.resolve(targetPath);
+  const pendingSegments: string[] = [];
+
+  while (true) {
+    try {
+      const realCurrent = await fs.promises.realpath(current);
+      return pendingSegments.length > 0
+        ? path.join(realCurrent, ...pendingSegments.reverse())
+        : realCurrent;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return path.resolve(targetPath);
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return path.resolve(targetPath);
+      }
+      pendingSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+};
+
 const isPathInside = (parentDir: string, targetPath: string): boolean => {
   const rel = path.relative(
     normalizeForCompare(parentDir),
@@ -119,6 +144,10 @@ export const viteZip = (customConfig: ViteZipConfig = {}): Plugin => {
   let resolvedRoot = process.cwd();
   let resolvedOutDir = 'dist';
   let shouldWrite = true;
+  let sawBuildStart = false;
+  let buildFailed = false;
+  let pendingRenders = 0;
+  let bundleWritten = false;
 
   const makeZip = async (): Promise<string> => {
     const folderPath =
@@ -134,22 +163,28 @@ export const viteZip = (customConfig: ViteZipConfig = {}): Plugin => {
       `${path.basename(folderPath) || 'archive'}.zip`;
     const zipFilePath = path.resolve(outPath, zipName);
     const zipOutputDir = path.dirname(zipFilePath);
-    const tempZipPath = path.join(
-      zipOutputDir,
-      `.${path.basename(zipFilePath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
-    );
 
     let folderStat: fs.Stats;
     try {
       folderStat = await fs.promises.stat(folderPath);
-    } catch {
-      throw new Error(`Source folder does not exist: ${folderPath}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        throw new Error(`Source folder does not exist: ${folderPath}`);
+      }
+      throw error;
     }
     if (!folderStat.isDirectory()) {
       throw new Error(`Source path is not a directory: ${folderPath}`);
     }
 
-    if (deleteFolder && isPathInside(folderPath, zipFilePath)) {
+    const folderRealPath = await fs.promises.realpath(folderPath);
+    const zipRealPath = await resolveRealPath(zipFilePath);
+
+    if (
+      deleteFolder &&
+      (isPathInside(folderPath, zipFilePath) ||
+        isPathInside(folderRealPath, zipRealPath))
+    ) {
       throw new Error(
         `Cannot delete folder "${folderPath}" because output zip "${zipFilePath}" is inside it.`,
       );
@@ -157,41 +192,94 @@ export const viteZip = (customConfig: ViteZipConfig = {}): Plugin => {
 
     const JSZipCtor = await loadJSZip();
     const zip = new JSZipCtor();
-    const skipTargets = new Set<string>([
-      normalizeForCompare(zipFilePath),
-      normalizeForCompare(tempZipPath),
-    ]);
+    const normalizedZipPath = normalizeForCompare(zipFilePath);
+    const normalizedZipRealPath = normalizeForCompare(zipRealPath);
 
     const addDirToZip = async (
       dirPath: string,
-      zipPrefix = '',
-      depth = 0,
+      dirRealPath: string,
+      zipPrefix: string,
+      depth: number,
+      ancestorRealPaths: Set<string>,
     ): Promise<void> => {
-      const entries = (await fs.promises.readdir(dirPath)).sort();
+      const entries = (
+        await fs.promises.readdir(dirPath, { withFileTypes: true })
+      ).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
       let currentPrefix = zipPrefix;
       if (!withoutMainFolder || depth !== 0) {
         currentPrefix += `${path.basename(dirPath)}${ZIP_PATH_SEP}`;
       }
 
       let addedEntries = 0;
-      for (const entryName of entries) {
+      for (const entry of entries) {
+        const entryName = entry.name;
         const fullPath = path.join(dirPath, entryName);
-        if (skipTargets.has(normalizeForCompare(fullPath))) {
+        const entryRealPath = path.join(dirRealPath, entryName);
+        if (
+          normalizeForCompare(fullPath) === normalizedZipPath ||
+          normalizeForCompare(entryRealPath) === normalizedZipRealPath
+        ) {
           continue;
         }
 
-        const entryStat = await fs.promises.lstat(fullPath);
-        if (entryStat.isSymbolicLink()) {
-          pluginLogger.warn(
-            `[vite-plugin-zip-file] - skip symbolic link: ${fullPath}`,
+        if (entry.isSymbolicLink()) {
+          let targetStat: fs.Stats;
+          let targetRealPath: string;
+          try {
+            [targetStat, targetRealPath] = await Promise.all([
+              fs.promises.stat(fullPath),
+              fs.promises.realpath(fullPath),
+            ]);
+          } catch {
+            pluginLogger.warn(
+              `[vite-plugin-zip-file] - skip broken symbolic link: ${fullPath}`,
+            );
+            continue;
+          }
+
+          const normalizedTargetRealPath = normalizeForCompare(targetRealPath);
+          if (normalizedTargetRealPath === normalizedZipRealPath) {
+            continue;
+          }
+
+          if (targetStat.isDirectory()) {
+            if (ancestorRealPaths.has(normalizedTargetRealPath)) {
+              pluginLogger.warn(
+                `[vite-plugin-zip-file] - skip cyclic symbolic link: ${fullPath}`,
+              );
+              continue;
+            }
+            const nextAncestors = new Set(ancestorRealPaths);
+            nextAncestors.add(normalizedTargetRealPath);
+            await addDirToZip(
+              fullPath,
+              targetRealPath,
+              currentPrefix,
+              depth + 1,
+              nextAncestors,
+            );
+            addedEntries += 1;
+          } else if (targetStat.isFile()) {
+            const content = await fs.promises.readFile(fullPath);
+            zip.file(`${currentPrefix}${entryName}`, content);
+            addedEntries += 1;
+          }
+          continue;
+        }
+
+        if (entry.isDirectory()) {
+          const nextAncestors = new Set(ancestorRealPaths);
+          nextAncestors.add(normalizeForCompare(entryRealPath));
+          await addDirToZip(
+            fullPath,
+            entryRealPath,
+            currentPrefix,
+            depth + 1,
+            nextAncestors,
           );
-          continue;
-        }
-
-        if (entryStat.isDirectory()) {
-          await addDirToZip(fullPath, currentPrefix, depth + 1);
           addedEntries += 1;
-        } else if (entryStat.isFile()) {
+        } else if (entry.isFile()) {
           const content = await fs.promises.readFile(fullPath);
           zip.file(`${currentPrefix}${entryName}`, content);
           addedEntries += 1;
@@ -203,8 +291,19 @@ export const viteZip = (customConfig: ViteZipConfig = {}): Plugin => {
       }
     };
 
-    await addDirToZip(folderPath, '', 0);
+    await addDirToZip(
+      folderPath,
+      folderRealPath,
+      '',
+      0,
+      new Set([normalizeForCompare(folderRealPath)]),
+    );
     await fs.promises.mkdir(zipOutputDir, { recursive: true });
+
+    const tempZipPath = path.join(
+      zipOutputDir,
+      `.${path.basename(zipFilePath)}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`,
+    );
 
     try {
       const zipStream = zip.generateNodeStream({
@@ -244,8 +343,37 @@ export const viteZip = (customConfig: ViteZipConfig = {}): Plugin => {
       }
       shouldWrite = config?.build?.write !== false;
     },
+    buildStart() {
+      sawBuildStart = true;
+      buildFailed = false;
+      pendingRenders = 0;
+      bundleWritten = false;
+    },
+    buildEnd(error?: Error) {
+      if (error) {
+        buildFailed = true;
+      }
+    },
+    renderStart() {
+      pendingRenders += 1;
+    },
+    renderError() {
+      buildFailed = true;
+    },
+    writeBundle() {
+      pendingRenders = Math.max(0, pendingRenders - 1);
+      bundleWritten = true;
+    },
     async closeBundle(error?: Error) {
-      if (error || !enabled || !shouldWrite) {
+      const skippedByLifecycle =
+        buildFailed ||
+        (sawBuildStart && (!bundleWritten || pendingRenders > 0));
+      sawBuildStart = false;
+      buildFailed = false;
+      pendingRenders = 0;
+      bundleWritten = false;
+
+      if (error || skippedByLifecycle || !enabled || !shouldWrite) {
         return;
       }
       try {

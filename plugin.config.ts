@@ -23,15 +23,7 @@ export default defineConfig({
     },
     rollupOptions: {
       // 忽略处理 Node 内置模块和 runtime 依赖
-      external: [
-        /^node:/,
-        'crypto',
-        'fs',
-        'path',
-        'stream',
-        'url',
-        ...Object.keys(pkg.dependencies),
-      ],
+      external: [/^node:/, ...Object.keys(pkg.dependencies)],
     },
     outDir: './lib',
   },

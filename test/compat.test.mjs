@@ -15,6 +15,11 @@ test('plugin hooks adhere to legacy Vite 2+ / Rollup 2.78+ plain function contra
 
   // Rollup 2 requires plain hook functions rather than Rollup 3+ object hooks ({ order, sequential, handler })
   assert.equal(typeof plugin.configResolved, 'function');
+  assert.equal(typeof plugin.buildStart, 'function');
+  assert.equal(typeof plugin.buildEnd, 'function');
+  assert.equal(typeof plugin.renderStart, 'function');
+  assert.equal(typeof plugin.renderError, 'function');
+  assert.equal(typeof plugin.writeBundle, 'function');
   assert.equal(typeof plugin.closeBundle, 'function');
 
   // Ensure no Vite 6+ Environment API-only hook fields are required or emitted

@@ -378,3 +378,113 @@ test('works with console fallback when configResolved is not called', async () =
     fs.rmSync(base, { recursive: true, force: true });
   }
 });
+
+test('skips zipping when Rollup 2/3 calls closeBundle without error arg after buildEnd or generate failure', async () => {
+  const base = createTempDir();
+  const dist = path.join(base, 'dist');
+  writeFiles(dist, { 'keep.txt': 'important' });
+
+  try {
+    const { logger } = createLogger();
+    const plugin = viteZip({ folderPath: dist, outPath: base, deleteFolder: true });
+    plugin.configResolved({ logger });
+
+    // Case 1: Rollup 2/3 buildEnd(error) followed by closeBundle() with no args
+    plugin.buildStart();
+    plugin.buildEnd(new Error('module not found'));
+    await plugin.closeBundle();
+    assert.equal(fs.existsSync(path.join(base, 'dist.zip')), false);
+    assert.equal(fs.existsSync(path.join(dist, 'keep.txt')), true);
+
+    // Case 2: generateBundle fails before writeBundle runs
+    plugin.buildStart();
+    plugin.buildEnd();
+    plugin.renderStart();
+    await plugin.closeBundle();
+    assert.equal(fs.existsSync(path.join(base, 'dist.zip')), false);
+    assert.equal(fs.existsSync(path.join(dist, 'keep.txt')), true);
+
+    // Case 3: subsequent successful build in watch mode resumes zipping
+    plugin.buildStart();
+    plugin.buildEnd();
+    plugin.renderStart();
+    plugin.writeBundle();
+    await plugin.closeBundle();
+    assert.equal(fs.existsSync(path.join(base, 'dist.zip')), true);
+    assert.equal(fs.existsSync(dist), false);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('resolves symlinks in outPath for deleteFolder guard and self-inclusion prevention', async () => {
+  const base = createTempDir();
+  const realDist = path.join(base, 'real-dist');
+  const linkDist = path.join(base, 'link-dist');
+  writeFiles(realDist, { 'index.html': 'v1' });
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(realDist, linkDist, linkType);
+
+  try {
+    const { logger } = createLogger();
+    const deletePlugin = viteZip({
+      folderPath: realDist,
+      outPath: linkDist,
+      zipName: 'app.zip',
+      deleteFolder: true,
+    });
+    deletePlugin.configResolved({ logger });
+
+    await assert.rejects(() => deletePlugin.closeBundle(), /Cannot delete folder/);
+    assert.equal(fs.existsSync(path.join(realDist, 'index.html')), true);
+
+    // With deleteFolder: false, rebuilds via symlinked outPath must not pack the zip into itself
+    const keepPlugin = viteZip({
+      folderPath: realDist,
+      outPath: linkDist,
+      zipName: 'app.zip',
+      deleteFolder: false,
+    });
+    keepPlugin.configResolved({ logger });
+    await keepPlugin.closeBundle();
+    fs.writeFileSync(path.join(realDist, 'index.html'), 'v2');
+    await keepPlugin.closeBundle();
+
+    const zip = await JSZip.loadAsync(fs.readFileSync(path.join(realDist, 'app.zip')));
+    const keys = Object.keys(zip.files);
+    assert.ok(!keys.some((k) => k.endsWith('app.zip')), `zip should not contain itself: ${keys}`);
+    assert.equal(await zip.file('real-dist/index.html').async('string'), 'v2');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('preserves non-ENOENT stat errors instead of reporting Source folder does not exist', async (t) => {
+  const base = createTempDir();
+  const loopA = path.join(base, 'loop-a');
+  const loopB = path.join(base, 'loop-b');
+
+  try {
+    try {
+      fs.symlinkSync(loopB, loopA);
+      fs.symlinkSync(loopA, loopB);
+    } catch (err) {
+      if (process.platform === 'win32' && (err.code === 'EPERM' || err.code === 'EACCES')) {
+        t.skip('Creating symlinks on Windows requires elevated privileges or Developer Mode');
+        return;
+      }
+      throw err;
+    }
+
+    const { logger } = createLogger();
+    const plugin = viteZip({ folderPath: loopA, outPath: base });
+    plugin.configResolved({ logger });
+
+    await assert.rejects(
+      () => plugin.closeBundle(),
+      (err) => err?.code === 'ELOOP' && !String(err.message).includes('Source folder does not exist'),
+    );
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

@@ -35,6 +35,12 @@ jobs:
       - name: Build and test
         run: npm test
 
+      - name: Verify committed lib/ is up to date
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          git diff --exit-code lib/
+          test -z "$(git status --porcelain lib/)"
+
       - name: Verify npm package contents
         run: npm pack --dry-run
 
@@ -87,6 +93,22 @@ jobs:
             plugins: [viteZip()],
           });
           assert.ok(fs.existsSync(path.join(process.cwd(), 'dist-esm.zip')));
+
+          // Verify failed build skips zipping and keeps existing dist intact
+          fs.mkdirSync('dist-fail', { recursive: true });
+          fs.writeFileSync('dist-fail/keep.txt', 'safe');
+          fs.writeFileSync('main.js', 'import "./missing-file.js";');
+          await assert.rejects(() =>
+            build({
+              root: process.cwd(),
+              logLevel: 'silent',
+              build: { outDir: 'dist-fail', emptyOutDir: false },
+              plugins: [viteZip({ deleteFolder: true })],
+            }),
+          );
+          assert.equal(fs.existsSync(path.join(process.cwd(), 'dist-fail.zip')), false);
+          assert.equal(fs.existsSync(path.join(process.cwd(), 'dist-fail/keep.txt')), true);
+          fs.writeFileSync('main.js', 'console.log("compat-ok");');
           EOF
           cat > run-cjs.cjs <<'EOF'
           const assert = require('node:assert/strict');
