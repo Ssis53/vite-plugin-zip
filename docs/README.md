@@ -33,7 +33,17 @@ docs/
 
 | 编号 | 任务名称 | 文档 | 当前阶段 | 状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| 01 | 核心缺陷修复、重构与工程化完善 | [01-core-optimization.md](./tasks/01-core-optimization.md) | 测试与审查完成 | 已完成（待提交/合并） |
+| 01 | 核心缺陷修复、重构与工程化完善 | [01-core-optimization.md](./tasks/01-core-optimization.md) | 已合并发布 | 已完成（PR #11，v6.1.0） |
+
+## 发版流程（GitHub Actions + npm Trusted Publishing）
+
+1. 从 `master` 切出发布分支（如 `release/vX.Y.Z`），更新根目录 [package.json](../package.json) 的 `version`（以及必要的文档变更），确保 `npm run typecheck`、`npm test` 和 `git diff --exit-code lib/` 全部通过。
+2. 提交 PR 到 `master`，待 CI 全绿后 Squash Merge。
+3. 基于 `master` 创建对应 Tag 的 GitHub Release（如 `vX.Y.Z`，须与 `package.json` 版本号严格一致）：
+   ```bash
+   gh release create vX.Y.Z --target master --title "vX.Y.Z" --generate-notes
+   ```
+4. Release 发布后将自动触发 [.github/workflows/release.yml](../.github/workflows/release.yml)，校验版本号、跑完构建与测试，并通过 npm Trusted Publishing（OIDC）自动发布到 npm（自动附带 provenance 溯源证明）。
 
 ## 常用约定
 

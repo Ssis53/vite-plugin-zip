@@ -1,0 +1,58 @@
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish to npm
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 24 (npm >= 11.5.1 for OIDC)
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Verify release tag matches package.json version
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          echo "Release tag: ${TAG_NAME}, package.json version: ${PKG_VERSION}"
+          if [ "${TAG_NAME}" != "v${PKG_VERSION}" ]; then
+            echo "Error: release tag '${TAG_NAME}' does not match package.json version 'v${PKG_VERSION}'." >&2
+            exit 1
+          fi
+
+      - name: Check Node and npm versions
+        run: node -v && npm -v
+
+      - name: Install dependencies
+        run: npm install --no-package-lock
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build and test
+        run: npm test
+
+      - name: Verify committed lib/ is up to date
+        run: |
+          git diff --exit-code lib/
+          test -z "$(git status --porcelain lib/)"
+
+      - name: Publish to npm (OIDC Trusted Publishing)
+        run: npm publish --access public

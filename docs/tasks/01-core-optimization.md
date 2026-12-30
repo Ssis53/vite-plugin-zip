@@ -1,7 +1,7 @@
 # Task 01：核心缺陷修复、重构与工程化完善
 
-- **关联仓库**：`Ssis53/vite-plugin-zip`（npm 包名 `vite-plugin-zip-file`，当前基线版本 `6.0.1`）
-- **当前状态**：已完成（测试与审查通过，待提交/合并）
+- **关联仓库**：`Ssis53/vite-plugin-zip`（npm 包名 `vite-plugin-zip-file`，基线版本 `6.0.1` → 发布版本 `6.1.0`）
+- **当前状态**：已合并（PR #11，发布 `v6.1.0`）
 - **对应勾选清单**：[../TODO.md](../TODO.md)
 
 ---
