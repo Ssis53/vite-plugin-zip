@@ -19,11 +19,12 @@ docs/
    - 新增或归档任务时，同步更新下方的「任务索引」状态。
 
 2. **任务文档（`docs/tasks/*.md`）**
-   - 每个专项改造/版本迭代对应一份独立任务文档，统一包含四个阶段：
+   - 每个中大型专项改造/功能迭代对应一份独立任务文档（`docs/tasks/<NN>-<slug>.md`），统一包含四个阶段：
      1. **研究阶段（Research）**：代码审计、历史 Issue/PR 调研、技术方案权衡与风险评估。
      2. **规划阶段（Plan）**：范围界定（做与不做）、关键决策、按文件拆解的改动计划与验收标准。
      3. **执行阶段（Execution）**：落地步骤、分支/提交记录与实际变更追踪。
      4. **测试与审查阶段（Test & Review）**：测试用例矩阵、跨平台/类型验证记录与 Code Review 检查项。
+   - **小型 Bug 修复**：无需逐个新建独立任务文档，统一按时间倒序追加记录到 `docs/tasks/small-fixes.md`（首次使用时创建），并在 PR 描述中留痕根因与验证结果。
 
 3. **待办清单（[TODO.md](./TODO.md)）**
    - 仅保留 Markdown 复选框列表（`- [ ]` / `- [x]`），不堆砌背景分析。
@@ -37,15 +38,16 @@ docs/
 
 ## 发版流程（GitHub Actions + npm Trusted Publishing）
 
-1. 从 `master` 切出发布分支（如 `release/vX.Y.Z`），更新根目录 [package.json](../package.json) 的 `version`（以及必要的文档变更），确保 `npm run typecheck`、`npm test` 和 `git diff --exit-code lib/` 全部通过。
-2. 提交 PR 到 `master`，待 CI 全绿后 Squash Merge。
+1. 日常修复/功能默认先合入 `master`（不强制每次都升版本号，支持多个修复攒批统一发版）；若本次确定发版，从 `master` 切出发布分支（如 `release/vX.Y.Z`），更新根目录 [package.json](../package.json) 的 `version`（以及必要的文档变更），确保 `npm run typecheck`、`npm test`、`git diff --exit-code lib/` 和 `npm pack --dry-run` 全部通过。
+2. 纯升版 PR（无代码/功能改动）提至 `master`，待 CI 全绿后 Squash Merge。
 3. 基于 `master` 创建对应 Tag 的 GitHub Release（如 `vX.Y.Z`，须与 `package.json` 版本号严格一致）：
    ```bash
    gh release create vX.Y.Z --target master --title "vX.Y.Z" --generate-notes
    ```
+   （若需人工把关后再上线，可加 `--draft` 先建草稿，在 GitHub 网页确认后点击 **Publish release**。）
 4. Release 发布后将自动触发 [.github/workflows/release.yml](../.github/workflows/release.yml)，校验版本号、跑完构建与测试，并通过 npm Trusted Publishing（OIDC）自动发布到 npm（自动附带 provenance 溯源证明）。
 
 ## 常用约定
 
-- `docs/` 仅保存在代码仓库中，不会被打包发布到 npm（受 `package.json` 的 `files` 白名单控制）。
+- `docs/` 与 `.agents/` 仅保存在代码仓库中，不会被打包发布到 npm（受 `package.json` 的 `files` 白名单控制）。
 - 重要行为变更或破坏性变更需在对应任务文档的「规划阶段」明确决策依据，并同步更新仓库根目录的 [README.md](../README.md)。
