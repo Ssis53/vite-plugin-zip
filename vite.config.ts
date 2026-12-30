@@ -9,7 +9,7 @@ import { defineConfig } from 'vite'
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { env } from 'node:process'
-import { viteZip } from './src/utils/index';
+import { viteZip } from './src/utils/index.ts';
 // import { viteZip } from 'vite-plugin-zip-file';
 
 
@@ -20,7 +20,7 @@ export default defineConfig({
     viteZip({
       folderPath: path.resolve(__dirname, 'dist'),
       outPath: path.resolve(__dirname),
-      enabled: env.NODE_ENV === 'production' ? true : false,
+      enabled: env.NODE_ENV === 'production',
     })
   ],
   server: {

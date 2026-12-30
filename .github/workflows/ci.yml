@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+      - main
+  pull_request:
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [20, 22]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build and test
+        run: npm test
+
+      - name: Verify npm package contents
+        run: npm pack --dry-run
+
+  legacy-vite-compat:
+    name: Legacy Vite Compat (Vite ${{ matrix.vite }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        vite: ['2', '3', '4', '5']
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install and build plugin
+        run: npm install && npm run build-plugin
+
+      - name: Test packaged tarball with Vite ${{ matrix.vite }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARBALL="$(pwd)/$(npm pack --silent)"
+          WORKDIR="$(mktemp -d)"
+          trap 'rm -rf "$WORKDIR" "$TARBALL"' EXIT
+          cd "$WORKDIR"
+          npm init -y >/dev/null
+          npm install "vite@${{ matrix.vite }}" "$TARBALL" --no-audit --no-fund
+          cat > index.html <<'EOF'
+          <!doctype html>
+          <html><body><script type="module" src="/main.js"></script></body></html>
+          EOF
+          echo 'console.log("compat-ok");' > main.js
+          cat > run-esm.mjs <<'EOF'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import { build } from 'vite';
+          import { viteZip } from 'vite-plugin-zip-file';
+
+          await build({
+            root: process.cwd(),
+            logLevel: 'silent',
+            build: { outDir: 'dist-esm' },
+            plugins: [viteZip()],
+          });
+          assert.ok(fs.existsSync(path.join(process.cwd(), 'dist-esm.zip')));
+          EOF
+          cat > run-cjs.cjs <<'EOF'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { viteZip } = require('vite-plugin-zip-file');
+
+          (async () => {
+            const viteMod = await import('vite');
+            const build = viteMod.build || viteMod.default.build;
+            await build({
+              root: process.cwd(),
+              logLevel: 'silent',
+              build: { outDir: 'dist-cjs' },
+              plugins: [viteZip({ withoutMainFolder: true, zipName: 'cjs-compat.zip' })],
+            });
+            assert.ok(fs.existsSync(path.join(process.cwd(), 'cjs-compat.zip')));
+          })().catch((err) => {
+            console.error(err);
+            process.exit(1);
+          });
+          EOF
+          node run-esm.mjs
+          node run-cjs.cjs
